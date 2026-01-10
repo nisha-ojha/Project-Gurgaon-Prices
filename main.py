@@ -1,94 +1,96 @@
-import pandas as pd
+import os
+import joblib
 import numpy as np
+import pandas as pd
+
 from sklearn.model_selection import StratifiedShuffleSplit, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.linear_model import LinearRegression
-from sklearn.tree import DecisionTreeRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import root_mean_squared_error
 
 
-# 1. Load the dataset
-housing = pd.read_csv("housing.csv")
+MODEL_FILE = "model.pkl"
+PIPELINE_FILE = "pipeline.pkl"
 
-# 2. Create a Stratified Train-Test Split
-housing["income_cat"] = pd.cut(
-    housing["median_income"],
-    bins=[0.0, 1.5, 3.0, 4.5, 6.0, np.inf],
-    labels=[1, 2, 3, 4, 5]
-)
 
-split = StratifiedShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+def build_pipeline(num_attribs, cat_attribs):
+    num_pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler())
+    ])
 
-for train_index, test_index in split.split(housing, housing["income_cat"]):
-    strat_train_set = housing.iloc[train_index].drop("income_cat", axis=1)
-    strat_test_set = housing.iloc[test_index].drop("income_cat", axis=1)
+    cat_pipeline = Pipeline([
+        ("onehot", OneHotEncoder(handle_unknown="ignore"))
+    ])
 
-# Work on training set copy
-housing = strat_train_set.copy()
+    full_pipeline = ColumnTransformer([
+        ("num", num_pipeline, num_attribs),
+        ("cat", cat_pipeline, cat_attribs)
+    ])
 
-# 3. Separate features and labels
-housing_labels = housing["median_house_value"].copy()
-housing = housing.drop("median_house_value", axis=1)
+    return full_pipeline
 
-# 4. Separate numerical and categorical attributes
-num_attribs = housing.drop("ocean_proximity", axis=1).columns.tolist()
-cat_attribs = ["ocean_proximity"]
-
-# 5. Numerical pipeline
-num_pipeline = Pipeline([
-    ("imputer", SimpleImputer(strategy="median")),
-    ("scaler", StandardScaler())
-])
-
-# 6. Categorical pipeline
-cat_pipeline = Pipeline([
-    ("onehot", OneHotEncoder(handle_unknown="ignore"))
-])
-
-# 7. Full preprocessing pipeline
-full_pipeline = ColumnTransformer([
-    ("num", num_pipeline, num_attribs),
-    ("cat", cat_pipeline, cat_attribs)
-])
-
-# 8. Prepare the data
-housing_prepared = full_pipeline.fit_transform(housing)
 
 # --------------------------------------------------
-# MODEL TRAINING & EVALUATION
+# TRAIN MODEL (only if not already saved)
 # --------------------------------------------------
+if not os.path.exists(MODEL_FILE) or not os.path.exists(PIPELINE_FILE):
 
-# 🔹 Linear Regression
-lin_reg = LinearRegression()
-lin_reg.fit(housing_prepared, housing_labels)
+    print("Training model...")
 
-lin_preds = lin_reg.predict(housing_prepared)
-lin_rmse = root_mean_squared_error(housing_labels, lin_preds)
-print("Linear Regression RMSE:", lin_rmse)
+    # 1. Load data
+    housing = pd.read_csv("housing.csv")
 
-# 🔹 Decision Tree (Cross-Validation)
-tree_reg = DecisionTreeRegressor(random_state=42)
+    # 2. Stratified split
+    housing["income_cat"] = pd.cut(
+        housing["median_income"],
+        bins=[0.0, 1.5, 3.0, 4.5, 6.0, np.inf],
+        labels=[1, 2, 3, 4, 5]
+    )
 
-tree_rmse_scores = cross_val_score(
-    tree_reg,
-    housing_prepared,
-    housing_labels,
-    scoring="neg_root_mean_squared_error",
-    cv=10
-)
+    split = StratifiedShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
 
-tree_rmse_scores = -tree_rmse_scores  # convert to positive
-print("Decision Tree RMSE:")
-print(pd.Series(tree_rmse_scores).describe())
+    for train_index, test_index in split.split(housing, housing["income_cat"]):
+        strat_train_set = housing.iloc[train_index].drop("income_cat", axis=1)
 
-# 🔹 Random Forest
-forest_reg = RandomForestRegressor(random_state=42)
-forest_reg.fit(housing_prepared, housing_labels)
+    housing = strat_train_set.copy()
 
-forest_preds = forest_reg.predict(housing_prepared)
-forest_rmse = root_mean_squared_error(housing_labels, forest_preds)
-print("Random Forest RMSE:", forest_rmse)
+    # 3. Features & labels
+    housing_labels = housing["median_house_value"].copy()
+    housing_features = housing.drop("median_house_value", axis=1)
+
+    # 4. Attribute lists
+    num_attribs = housing_features.drop("ocean_proximity", axis=1).columns.tolist()
+    cat_attribs = ["ocean_proximity"]
+
+    # 5. Build & apply pipeline
+    pipeline = build_pipeline(num_attribs, cat_attribs)
+    housing_prepared = pipeline.fit_transform(housing_features)
+
+    # 6. Train model
+    model = RandomForestRegressor(random_state=42)
+    model.fit(housing_prepared, housing_labels)
+
+    # 7. Evaluate (training RMSE)
+    preds = model.predict(housing_prepared)
+    rmse = root_mean_squared_error(housing_labels, preds)
+    print("Training RMSE:", rmse)
+
+    # 8. Save pipeline & model
+    joblib.dump(model, MODEL_FILE)
+    joblib.dump(pipeline, PIPELINE_FILE)
+
+    print("Model and pipeline saved.")
+
+
+# --------------------------------------------------
+# LOAD MODEL (if already trained)
+# --------------------------------------------------
+else:
+    print("Loading saved model and pipeline...")
+    model = joblib.load(MODEL_FILE)
+    pipeline = joblib.load(PIPELINE_FILE)
+    print("Model loaded successfully.")
